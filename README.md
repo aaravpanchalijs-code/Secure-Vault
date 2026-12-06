@@ -4,8 +4,6 @@
 
 SecureVault encrypts vault entries in the browser before they reach the API. The Go service handles account authentication, sessions, and encrypted-record storage; it does not receive the vault passphrase or decrypt vault entries.
 
-## Screenshots
-
 ### Sign in and unlock
 
 <table>
