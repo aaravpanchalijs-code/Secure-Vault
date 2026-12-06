@@ -1,78 +1,71 @@
 package main
 
 import (
-	"fmt"
-	"log"
+	"context"
+	"log/slog"
 	"net/http"
+	"os"
+	"os/signal"
+	"syscall"
+	"time"
 
-	"github.com/aaravpanchalijs-code/secure-password-manager/database"
-	"github.com/aaravpanchalijs-code/secure-password-manager/handlers"
-	"github.com/aaravpanchalijs-code/secure-password-manager/middleware"
+	"github.com/aaravpanchalijs-code/secure-password-manager/internal/config"
+	"github.com/aaravpanchalijs-code/secure-password-manager/internal/httpapi"
+	"github.com/aaravpanchalijs-code/secure-password-manager/internal/store"
+	"github.com/joho/godotenv"
 )
 
-// ============================
-// CORS Middleware
-// ============================
-
-func enableCORS(next http.Handler) http.Handler {
-	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-
-		w.Header().Set("Access-Control-Allow-Origin", "*")
-		w.Header().Set("Access-Control-Allow-Headers", "Content-Type, Authorization")
-		w.Header().Set("Access-Control-Allow-Methods", "GET, POST, PUT, DELETE, OPTIONS")
-
-		if r.Method == http.MethodOptions {
-			w.WriteHeader(http.StatusOK)
-			return
-		}
-
-		next.ServeHTTP(w, r)
-	})
-}
-
 func main() {
+	// A local .env is convenient for development, but production uses the
+	// process environment and does not require a file on disk.
+	_ = godotenv.Load()
 
-	database.ConnectDB()
-
-	http.HandleFunc("/signup", handlers.SignupHandler)
-	http.HandleFunc("/login", handlers.LoginHandler)
-
-	http.Handle(
-		"/vault/add",
-		middleware.AuthMiddleware(http.HandlerFunc(handlers.AddPasswordHandler)),
-	)
-
-	http.Handle(
-		"/vault/get",
-		middleware.AuthMiddleware(http.HandlerFunc(handlers.GetPasswordsHandler)),
-	)
-
-	http.Handle(
-		"/vault/delete",
-		middleware.AuthMiddleware(http.HandlerFunc(handlers.DeletePasswordHandler)),
-	)
-
-	http.Handle(
-		"/vault/update",
-		middleware.AuthMiddleware(http.HandlerFunc(handlers.UpdatePasswordHandler)),
-	)
-
-	http.Handle(
-		"/vault/share",
-		middleware.AuthMiddleware(http.HandlerFunc(handlers.SharePasswordHandler)),
-	)
-
-	fs := http.FileServer(http.Dir("./frontend"))
-	http.Handle("/", fs)
-
-	fmt.Println("Server started on port 8080")
-
-	err := http.ListenAndServe(
-		":8080",
-		enableCORS(http.DefaultServeMux),
-	)
-
+	cfg, err := config.Load()
 	if err != nil {
-		log.Fatal(err)
+		slog.Error("configuration error", "error", err)
+		os.Exit(1)
+	}
+
+	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+	defer cancel()
+
+	db, err := store.Open(ctx, cfg.DatabaseURL)
+	if err != nil {
+		slog.Error("database startup failed", "error", err)
+		os.Exit(1)
+	}
+	defer db.Close()
+
+	if err := store.Migrate(ctx, db); err != nil {
+		slog.Error("database migration failed", "error", err)
+		os.Exit(1)
+	}
+
+	api := httpapi.New(db, cfg)
+	server := &http.Server{
+		Addr:              ":" + cfg.Port,
+		Handler:           api.Handler(),
+		ReadHeaderTimeout: 5 * time.Second,
+		ReadTimeout:       15 * time.Second,
+		WriteTimeout:      30 * time.Second,
+		IdleTimeout:       60 * time.Second,
+	}
+
+	go func() {
+		slog.Info("SecureVault is listening", "port", cfg.Port)
+		if err := server.ListenAndServe(); err != nil && err != http.ErrServerClosed {
+			slog.Error("server stopped", "error", err)
+			os.Exit(1)
+		}
+	}()
+
+	stop := make(chan os.Signal, 1)
+	signal.Notify(stop, syscall.SIGINT, syscall.SIGTERM)
+	<-stop
+
+	shutdownCtx, shutdownCancel := context.WithTimeout(context.Background(), 10*time.Second)
+	defer shutdownCancel()
+	if err := server.Shutdown(shutdownCtx); err != nil {
+		slog.Error("graceful shutdown failed", "error", err)
 	}
 }
