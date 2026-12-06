@@ -81,10 +81,6 @@ The account password and vault passphrase serve different purposes. The account 
 - The session uses an HttpOnly, SameSite=Strict cookie. Set `COOKIE_SECURE=true` when serving over HTTPS.
 - Search runs locally after the vault is unlocked because item contents are encrypted at rest.
 
-This design protects vault contents from a database-only disclosure. It does not protect against a compromised server that can serve altered frontend code, a compromised user device, or insecure deployment practices. Use HTTPS in production and treat the frontend build and deployment as security-sensitive. This project has not undergone an independent security audit.
-
-Vault-passphrase recovery and password sharing are not implemented. If the vault passphrase is lost, the encrypted records cannot be recovered by the service. Sharing requires a separate recipient-key design.
-
 ## Technology
 
 | Area | Choice |
